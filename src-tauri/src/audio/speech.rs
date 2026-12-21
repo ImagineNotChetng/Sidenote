@@ -183,6 +183,28 @@ impl Segment {
     }
 }
 
+/// Applies one recognition result to the live status. Returns false when the
+/// worker should stop.
+fn accept(status: &mut super::Status, result: Option<&str>) -> bool {
+    match result {
+        Some(text) if question(text) => {
+            status.question = Some(text.chars().take(800).collect());
+            true
+        }
+        Some(_) => {
+            // The speaker moved on: keeping the old question would make the
+            // overlay answer something no longer being asked.
+            status.question = None;
+            true
+        }
+        None => {
+            status.speech = false;
+            status.question = None;
+            false
+        }
+    }
+}
+
 pub(super) struct Speech {
     segment: Segment,
     tx: SyncSender<Vec<i16>>,
@@ -207,15 +229,8 @@ impl Speech {
                     if status.phase != "live" {
                         break;
                     }
-                    match result {
-                        Some(text) if question(&text) => {
-                            status.question = Some(text.chars().take(800).collect())
-                        }
-                        None => {
-                            status.speech = false;
-                            break;
-                        }
-                        _ => {}
+                    if !accept(&mut status, result.as_deref()) {
+                        break;
                     }
                 }
             })
@@ -304,6 +319,23 @@ mod tests {
         assert_eq!(audio_context(6 * 16000), "512");
         assert_eq!(audio_context(6 * 16000 + 1), "0");
     }
+    #[test]
+    fn non_question_speech_clears_detected_question() {
+        let mut status = super::super::Status::new("live", None);
+        status.question = Some("What is a database?".into());
+        status.speech = true;
+
+        assert!(accept(&mut status, Some("Thank you for joining.")));
+        assert_eq!(status.question, None);
+
+        assert!(accept(&mut status, Some("What is an index?")));
+        assert_eq!(status.question.as_deref(), Some("What is an index?"));
+
+        assert!(!accept(&mut status, None));
+        assert_eq!(status.question, None);
+        assert!(!status.speech);
+    }
+
     #[test]
     fn prompts() {
         assert!(question("Explain how caching works."));
